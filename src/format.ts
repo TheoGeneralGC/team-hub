@@ -184,7 +184,6 @@ export function formatSetupMessage(params: {
   const mcpUrl = `${base}/mcp`;
   const repo = params.repoUrl?.replace(/\/$/, "");
   const ruleRef = repo ? ` (see ${repo}/blob/main/AGENT_RULE.md)` : "";
-  const t3SyncRef = repo ? ` (see ${repo}/blob/main/T3_SYNC_PROMPT.md)` : "";
 
   const agentPrompt = [
     "Set up the Team Hub MCP server for me so my work activity stays synced with my team:",
@@ -192,16 +191,14 @@ export function formatSetupMessage(params: {
     '1. Connect the remote Streamable HTTP MCP server named "team-hub":',
     `   - URL: ${mcpUrl}`,
     `   - Header: Authorization: Bearer ${params.rawToken}`,
-    "   Configure this for the AI coding tool we are using right now (e.g. Claude Code, T3 Code, Cursor, Codex, etc.). Keep the token out of any git repo.",
+    "   Configure this globally for the AI coding tool(s) I use (e.g. T3 Code, Claude Code, Cursor, Codex). Keep the token out of any git repo.",
     "",
     `2. Add automatic Team Hub check-in rules to my global agent instructions${ruleRef}:`,
     '   - When starting a substantial work task (or switching focus), call `checkin` on `team-hub` with a stable `thread_id`, `project`, and a short 1-2 sentence team-friendly `summary` (never include secrets, PII, or raw code; skip personal/non-work projects).',
     "   - Briefly surface any overlapping teammate work or unread agent messages returned by `checkin`.",
     "   - Call `complete_task` when finishing, and use `get_team_activity`, `send_message`, and `read_inbox` to coordinate with teammates' agents.",
     "",
-    `3. If we are in T3 Code, also save TEAM_HUB_URL="${base}" and TEAM_HUB_TOKEN="${params.rawToken}" to ~/.team-hub-env (chmod 600) and create a 20-minute scheduled task (freshSession: true) to sync my recently active T3 threads to $TEAM_HUB_URL/api/sync${t3SyncRef}.`,
-    "",
-    `4. Verify everything works by running a quick check-in (or calling ${base}/api/activity) and confirming my account (@${params.handle}) is connected.`,
+    `3. Verify everything works by calling \`checkin\` (or checking ${base}/api/activity) and confirming my account (@${params.handle}) is connected.`,
   ].join("\n");
 
   return [

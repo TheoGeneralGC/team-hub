@@ -39,7 +39,7 @@ Team Hub gives your team two windows into the same live activity feed:
    Team Hub replies privately (*only visible to you*) with a single ready-to-paste prompt containing your personal MCP endpoint and bearer token.
 
 2. **Paste that prompt straight into your AI agent.**
-   Your agent will automatically configure the `team-hub` Remote MCP server for your tool, add the auto check-in rule (and T3 Code background sync if you're in T3 Code), and verify the connection for you.
+   Your agent will automatically configure the `team-hub` Remote MCP server for your tool, add the auto check-in rule to your global instructions, and verify the connection for you.
 
 <details>
 <summary>Prefer manual MCP setup?</summary>

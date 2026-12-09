@@ -486,6 +486,7 @@ describe("HTTP endpoints: MCP, /api/sync, Slack /now & Events API", () => {
     expect(setupJson.text).toContain("th_live_");
     expect(setupJson.text).toContain("https://team-hub.example.workers.dev/mcp");
     expect(setupJson.text).toContain("AGENT_RULE.md");
+    expect(setupJson.text).not.toContain("scheduled task");
 
     // /now set updates status
     const setRes = await postSlackCommand("set [Proxy] Running skills pipeline");
