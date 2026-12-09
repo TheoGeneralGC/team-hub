@@ -30,37 +30,42 @@ Team Hub gives your team two windows into the same live activity feed:
 
 ## Teammate Setup
 
-### If you use an AI agent (T3 Code, Claude Code, Cursor, Codex) — ~60 seconds
+### If you use an AI agent (T3 Code, Claude Code, Cursor, Codex) — ~30 seconds
 
 1. **In Slack**, run:
    ```text
    /now setup
    ```
-   Team Hub replies privately (*only visible to you*) with your MCP URL, personal bearer token, and copy-paste snippets.
+   Team Hub replies privately (*only visible to you*) with a single ready-to-paste prompt containing your personal MCP endpoint and bearer token.
 
-2. **Add the MCP server** to your tool:
-   * **Claude Code:**
-     ```bash
-     claude mcp add --transport http team-hub https://<YOUR_WORKER_URL>/mcp \
-       --header "Authorization: Bearer <YOUR_TOKEN>"
-     ```
-   * **T3 Code / Cursor / Codex (`mcp.json`):**
-     ```json
-     {
-       "mcpServers": {
-         "team-hub": {
-           "url": "https://<YOUR_WORKER_URL>/mcp",
-           "headers": {
-             "Authorization": "Bearer <YOUR_TOKEN>"
-           }
-         }
-       }
-     }
-     ```
+2. **Paste that prompt straight into your AI agent.**
+   Your agent will automatically configure the `team-hub` Remote MCP server for your tool, add the auto check-in rule (and T3 Code background sync if you're in T3 Code), and verify the connection for you.
 
-3. **Enable automatic check-ins:**
-   Copy the short rule in [`AGENT_RULE.md`](./AGENT_RULE.md) into your team repo's `AGENTS.md` / `CLAUDE.md` (or your personal global agent instructions). From then on, every new thread checks in automatically.
-   *(T3 Code users can also optionally enable background thread syncing—see [`T3_SYNC_PROMPT.md`](./T3_SYNC_PROMPT.md).)*
+<details>
+<summary>Prefer manual MCP setup?</summary>
+
+* **Claude Code:**
+  ```bash
+  claude mcp add --transport http team-hub https://<YOUR_WORKER_URL>/mcp \
+    --header "Authorization: Bearer <YOUR_TOKEN>"
+  ```
+* **T3 Code / Cursor / Codex (`mcp.json`):**
+  ```json
+  {
+    "mcpServers": {
+      "team-hub": {
+        "url": "https://<YOUR_WORKER_URL>/mcp",
+        "headers": {
+          "Authorization": "Bearer <YOUR_TOKEN>"
+        }
+      }
+    }
+  }
+  ```
+* Copy the short check-in rule from [`AGENT_RULE.md`](./AGENT_RULE.md) into your repo's `AGENTS.md` / `CLAUDE.md` or global agent instructions.
+* *(Optional for T3 Code)* Enable background thread syncing with [`T3_SYNC_PROMPT.md`](./T3_SYNC_PROMPT.md).
+
+</details>
 
 ### If you don't use an AI agent — zero setup
 

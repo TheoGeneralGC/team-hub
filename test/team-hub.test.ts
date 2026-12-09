@@ -477,13 +477,15 @@ describe("HTTP endpoints: MCP, /api/sync, Slack /now & Events API", () => {
       );
     };
 
-    // /now setup creates token & returns ephemeral setup snippet
+    // /now setup creates token & returns ephemeral copy-paste agent setup prompt
     const setupRes = await postSlackCommand("setup");
     expect(setupRes.status).toBe(200);
     const setupJson = (await setupRes.json()) as { response_type: string; text: string };
     expect(setupJson.response_type).toBe("ephemeral");
+    expect(setupJson.text).toContain("Set up the Team Hub MCP server for me");
     expect(setupJson.text).toContain("th_live_");
     expect(setupJson.text).toContain("https://team-hub.example.workers.dev/mcp");
+    expect(setupJson.text).toContain("AGENT_RULE.md");
 
     // /now set updates status
     const setRes = await postSlackCommand("set [Proxy] Running skills pipeline");

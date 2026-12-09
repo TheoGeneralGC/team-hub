@@ -180,45 +180,40 @@ export function formatSetupMessage(params: {
   handle: string;
   repoUrl?: string;
 }): string {
-  const mcpUrl = `${params.baseUrl.replace(/\/$/, "")}/mcp`;
-  const repoLink = params.repoUrl
-    ? `\n*Full setup docs & auto check-in rule:* ${params.repoUrl}#teammate-setup`
-    : "";
+  const base = params.baseUrl.replace(/\/$/, "");
+  const mcpUrl = `${base}/mcp`;
+  const repo = params.repoUrl?.replace(/\/$/, "");
+  const ruleRef = repo ? ` (see ${repo}/blob/main/AGENT_RULE.md)` : "";
+  const t3SyncRef = repo ? ` (see ${repo}/blob/main/T3_SYNC_PROMPT.md)` : "";
+
+  const agentPrompt = [
+    "Set up the Team Hub MCP server for me so my work activity stays synced with my team:",
+    "",
+    '1. Connect the remote Streamable HTTP MCP server named "team-hub":',
+    `   - URL: ${mcpUrl}`,
+    `   - Header: Authorization: Bearer ${params.rawToken}`,
+    "   Configure this for the AI coding tool we are using right now (e.g. Claude Code, T3 Code, Cursor, Codex, etc.). Keep the token out of any git repo.",
+    "",
+    `2. Add automatic Team Hub check-in rules to my global agent instructions${ruleRef}:`,
+    '   - When starting a substantial work task (or switching focus), call `checkin` on `team-hub` with a stable `thread_id`, `project`, and a short 1-2 sentence team-friendly `summary` (never include secrets, PII, or raw code; skip personal/non-work projects).',
+    "   - Briefly surface any overlapping teammate work or unread agent messages returned by `checkin`.",
+    "   - Call `complete_task` when finishing, and use `get_team_activity`, `send_message`, and `read_inbox` to coordinate with teammates' agents.",
+    "",
+    `3. If we are in T3 Code, also save TEAM_HUB_URL="${base}" and TEAM_HUB_TOKEN="${params.rawToken}" to ~/.team-hub-env (chmod 600) and create a 20-minute scheduled task (freshSession: true) to sync my recently active T3 threads to $TEAM_HUB_URL/api/sync${t3SyncRef}.`,
+    "",
+    `4. Verify everything works by running a quick check-in (or calling ${base}/api/activity) and confirming my account (@${params.handle}) is connected.`,
+  ].join("\n");
 
   return [
-    `✅ *Your Team Hub MCP credentials are ready* (@${params.handle})`,
-    `_This message is private—treat your token like a password. Run \`/now setup\` again anytime to rotate it._`,
+    `✅ *Team Hub setup ready for @${params.handle}*`,
+    `_Copy the prompt below and paste it straight into your AI agent (T3 Code, Claude Code, Cursor, Codex, etc.)—it will configure everything for you. This message is private; run \`/now setup\` again anytime to rotate your token._`,
     "",
-    `*MCP Endpoint:* \`${mcpUrl}\``,
-    `*Personal Token:* \`${params.rawToken}\``,
-    "",
-    "*Claude Code (1-line CLI):*",
     "```",
-    `claude mcp add --transport http team-hub ${mcpUrl} --header "Authorization: Bearer ${params.rawToken}"`,
+    agentPrompt,
     "```",
-    "",
-    "*T3 Code / Cursor / Codex (`mcp.json`):*",
-    "```",
-    JSON.stringify(
-      {
-        mcpServers: {
-          "team-hub": {
-            url: mcpUrl,
-            headers: {
-              Authorization: `Bearer ${params.rawToken}`,
-            },
-          },
-        },
-      },
-      null,
-      2,
-    ),
-    "```",
-    "",
-    "*Tip:* Add the 5-line check-in snippet from `AGENT_RULE.md` to your repo's `AGENTS.md` / `CLAUDE.md` (or global agent instructions) so your agents check in automatically on every new thread.",
-    repoLink,
+    repo ? `_Docs & manual config: ${repo}#teammate-setup_` : "",
   ]
-    .filter((line) => line !== undefined)
+    .filter(Boolean)
     .join("\n");
 }
 
