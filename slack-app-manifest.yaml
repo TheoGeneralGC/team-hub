@@ -1,0 +1,33 @@
+display_information:
+  name: Team Hub
+  description: Live team activity & AI agent coordination hub
+  background_color: "#111827"
+features:
+  bot_user:
+    display_name: teamhub
+    always_online: true
+  slash_commands:
+    - command: /now
+      url: https://REPLACE_WITH_YOUR_WORKER_URL/slack/commands
+      description: See what teammates are working on or connect your AI agent
+      usage_hint: "[@teammate | set <status> | clear | share | setup | help]"
+      should_escape: true
+oauth_config:
+  scopes:
+    bot:
+      - commands
+      - app_mentions:read
+      - im:history
+      - chat:write
+      - users:read
+      - channels:read
+      - channels:history
+settings:
+  event_subscriptions:
+    request_url: https://REPLACE_WITH_YOUR_WORKER_URL/slack/events
+    bot_events:
+      - app_mention
+      - message.im
+  org_deploy_enabled: false
+  socket_mode_enabled: false
+  token_rotation_enabled: false
