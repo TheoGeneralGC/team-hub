@@ -11,10 +11,13 @@ import {
   upsertUserWithNewToken,
 } from "./db.js";
 import {
+  escapeForSlack,
   formatHelpMessage,
   formatRelativeTime,
   formatSetupMessage,
   formatTeamActivityForSlack,
+  slackToPlainText,
+  withoutGroupPings,
   type SlackFallbackContext,
 } from "./format.js";
 import type { Env, TaskWithUser, UserRow } from "./types.js";
@@ -108,6 +111,7 @@ async function fetchSlackUserInfo(
 async function findSlackUserByName(
   botToken: string | undefined,
   query: string,
+  wholeWord = false,
 ): Promise<SlackUserProfile | null> {
   if (!botToken) return null;
   const mentionMatch = query.trim().match(/^<@([A-Z0-9]+)(?:\|[^>]+)?>$/i);
@@ -136,13 +140,14 @@ async function findSlackUserByName(
       };
     };
 
+    const prefix = wholeWord ? `${needle} ` : needle;
     const members = (res.members as Member[]).filter((m) => !m.deleted && !m.is_bot && m.id);
     const match =
       members.find((m) => (m.name || "").toLowerCase() === needle) ||
       members.find((m) => (m.profile?.display_name || "").toLowerCase() === needle) ||
       members.find((m) => (m.real_name || "").toLowerCase() === needle) ||
-      members.find((m) => (m.real_name || "").toLowerCase().startsWith(needle)) ||
-      members.find((m) => (m.profile?.display_name || "").toLowerCase().startsWith(needle));
+      members.find((m) => (m.real_name || "").toLowerCase().startsWith(prefix)) ||
+      members.find((m) => (m.profile?.display_name || "").toLowerCase().startsWith(prefix));
 
     if (!match || !match.id) return null;
 
@@ -277,7 +282,7 @@ export function parseNowCommand(rawText: string): ParsedNowCommand {
   }
   if (first === "set") {
     if (!rest) return { kind: "help" };
-    const { project, summary } = parseManualSetInput(rest);
+    const { project, summary } = parseManualSetInput(slackToPlainText(rest));
     return { kind: "set", project, summary };
   }
   if (first === "share") {
@@ -317,7 +322,7 @@ async function verifySlackRequest(request: Request, env: Env): Promise<{ ok: tru
 function slackResponse(text: string, inChannel = false): Response {
   return Response.json({
     response_type: inChannel ? "in_channel" : "ephemeral",
-    text,
+    text: withoutGroupPings(text),
   });
 }
 
@@ -386,8 +391,8 @@ export async function handleSlackCommand(request: Request, env: Env): Promise<Re
       source: "slack",
     });
 
-    const projectPrefix = cmd.project ? `*[${cmd.project}]* ` : "";
-    return slackResponse(`✅ Updated your status: ${projectPrefix}${cmd.summary}`);
+    const projectPrefix = cmd.project ? `*[${escapeForSlack(cmd.project)}]* ` : "";
+    return slackResponse(`✅ Updated your status: ${projectPrefix}${escapeForSlack(cmd.summary)}`);
   }
 
   if (cmd.kind === "clear") {
@@ -458,6 +463,7 @@ interface SlackEventEnvelope {
   type?: string;
   challenge?: string;
   team_id?: string;
+  authorizations?: Array<{ user_id?: string; is_bot?: boolean }>;
   event?: {
     type?: string;
     channel?: string;
@@ -513,7 +519,7 @@ async function resolveTargetFromQuestion(
     /(?:what(?:'s| is)\s+|how(?:'s| is)\s+|status\s+(?:of|for)\s+)([A-Za-z][A-Za-z0-9._-]{1,30})/i,
   );
   if (namePattern && !["everyone", "everybody", "the", "team"].includes(namePattern[1].toLowerCase())) {
-    const slackProfile = await findSlackUserByName(env.SLACK_BOT_TOKEN, namePattern[1]);
+    const slackProfile = await findSlackUserByName(env.SLACK_BOT_TOKEN, namePattern[1], true);
     if (slackProfile) return { user: null, slackProfile };
   }
 
@@ -532,15 +538,15 @@ async function answerNaturalLanguageQuestion(params: {
   const nowMs = params.nowMs ?? Date.now();
   const { question, env } = params;
 
-  const [registeredUsers, allTasks] = await Promise.all([
-    listUsers(env.DB),
-    getTeamActivity(env.DB, { windowHours: 24, includeDone: true, nowMs }),
-  ]);
-
-  const target = await resolveTargetFromQuestion(question, env, registeredUsers);
-  const relevantTasks: TaskWithUser[] = target.user
-    ? allTasks.filter((t) => t.user_id === target.user!.id)
-    : allTasks;
+  const target = await resolveTargetFromQuestion(question, env, await listUsers(env.DB));
+  const relevantTasks: TaskWithUser[] = target.slackProfile
+    ? []
+    : await getTeamActivity(env.DB, {
+        userId: target.user?.id,
+        windowHours: 24,
+        includeDone: true,
+        nowMs,
+      });
 
   // If asking about a specific teammate who has no agent check-ins, fall back to Slack signals
   let slackFallback: SlackFallbackContext | null = null;
@@ -652,8 +658,9 @@ export async function handleSlackEvents(
     return Response.json({ challenge: payload.challenge });
   }
 
-  // Avoid duplicate replies when Slack retries slow webhooks
-  if (request.headers.get("x-slack-retry-num")) {
+  // After a timeout the first delivery may still be answered; other failures never reached us
+  const retryReason = request.headers.get("x-slack-retry-reason") ?? "http_timeout";
+  if (request.headers.get("x-slack-retry-num") && retryReason === "http_timeout") {
     return new Response("ok", { status: 200 });
   }
 
@@ -676,10 +683,13 @@ export async function handleSlackEvents(
     return new Response("ok", { status: 200 });
   }
 
-  // Strip the leading bot mention (e.g. "<@U0BOT123> what is theo doing?")
-  const cleanedQuestion = isMention
-    ? event.text.replace(/^<@[A-Z0-9]+>\s*/i, "").trim()
-    : event.text.trim();
+  const botUserId = payload.authorizations?.find((a) => a.is_bot)?.user_id;
+  const withoutBot = event.text.replaceAll(`<@${botUserId}>`, "");
+  const cleanedQuestion = (
+    isMention && withoutBot === event.text
+      ? event.text.replace(/^<@[A-Z0-9]+>\s*/i, "")
+      : withoutBot
+  ).trim();
 
   const channel = event.channel;
   const threadTs = event.thread_ts || event.ts;
@@ -696,7 +706,7 @@ export async function handleSlackEvents(
       await slackApi(botToken, "chat.postMessage", {
         channel,
         thread_ts: threadTs,
-        text: answer,
+        text: withoutGroupPings(answer),
         unfurl_links: false,
       });
     })(),

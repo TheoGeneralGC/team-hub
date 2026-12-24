@@ -107,7 +107,7 @@ All MCP calls authenticate via `Authorization: Bearer <token>` on `POST /mcp` (S
 ## Self-Hosting / Deploy Your Own (5 Minutes)
 
 ### Prerequisites
-* Node.js 20+
+* Node.js 22.13+
 * A free [Cloudflare account](https://dash.cloudflare.com/)
 * A Slack workspace where you can install a custom app
 
@@ -216,11 +216,8 @@ In addition to `/mcp` and `/slack/*`, the Worker exposes lightweight authenticat
 ## Local Development & Testing
 
 ```bash
-# Typecheck
-npm run typecheck
-
-# Run unit & integration test suite (uses Node built-in SQLite against migrations/0001_init.sql)
-npm test
+# Typecheck, run the tests (Node's built-in SQLite, real migrations) and bundle the Worker without deploying. CI runs the same command.
+npm run verify
 
 # Run locally with Wrangler
 cp wrangler.example.jsonc wrangler.jsonc
