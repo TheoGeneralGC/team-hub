@@ -1,6 +1,3 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { sha256Hex, verifySlackSignature } from "../src/auth.js";
 import {
@@ -19,84 +16,7 @@ import {
 import app from "../src/index.js";
 import { parseManualSetInput, parseNowCommand } from "../src/slack.js";
 import type { Env } from "../src/types.js";
-
-/**
- * Lightweight D1-compatible wrapper over Node's built-in SQLite so tests execute
- * real SQL against migrations/0001_init.sql without external services.
- */
-function createTestD1(): D1Database {
-  const sqlite = new DatabaseSync(":memory:");
-  sqlite.exec("PRAGMA foreign_keys = ON;");
-  const migrationSql = readFileSync(
-    resolve(process.cwd(), "migrations/0001_init.sql"),
-    "utf8",
-  );
-  sqlite.exec(migrationSql);
-
-  const makeStatement = (sql: string, bound: unknown[] = []) => ({
-    bind(...params: unknown[]) {
-      return makeStatement(sql, params);
-    },
-    async first<T = Record<string, unknown>>() {
-      const stmt = sqlite.prepare(sql);
-      const row = stmt.get(...(bound as never[])) as T | undefined;
-      return row ?? null;
-    },
-    async all<T = Record<string, unknown>>() {
-      const stmt = sqlite.prepare(sql);
-      const results = stmt.all(...(bound as never[])) as T[];
-      return { results, success: true, meta: {} };
-    },
-    async run() {
-      const stmt = sqlite.prepare(sql);
-      const info = stmt.run(...(bound as never[]));
-      return {
-        results: [],
-        success: true,
-        meta: { changes: Number(info.changes ?? 0) },
-      };
-    },
-  });
-
-  return {
-    prepare(sql: string) {
-      return makeStatement(sql);
-    },
-  } as unknown as D1Database;
-}
-
-async function signSlackBody(secret: string, body: string, ts?: number): Promise<{
-  timestamp: string;
-  signature: string;
-}> {
-  const timestamp = String(ts ?? Math.floor(Date.now() / 1000));
-  const enc = new TextEncoder();
-  const key = await crypto.subtle.importKey(
-    "raw",
-    enc.encode(secret),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  const sigBuf = await crypto.subtle.sign(
-    "HMAC",
-    key,
-    enc.encode(`v0:${timestamp}:${body}`),
-  );
-  const hex = Array.from(new Uint8Array(sigBuf), (b) => b.toString(16).padStart(2, "0")).join("");
-  return { timestamp, signature: `v0=${hex}` };
-}
-
-function makeExecCtx(): { ctx: ExecutionContext; pending: Promise<unknown>[] } {
-  const pending: Promise<unknown>[] = [];
-  const ctx = {
-    waitUntil(p: Promise<unknown>) {
-      pending.push(p);
-    },
-    passThroughOnException() {},
-  } as unknown as ExecutionContext;
-  return { ctx, pending };
-}
+import { createTestD1, makeExecCtx, signSlackBody } from "./helpers.js";
 
 describe("auth & Slack signature verification", () => {
   it("verifies valid Slack signatures and rejects tampered or expired ones", async () => {
