@@ -2,8 +2,10 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
 import {
+  MAX_BODY_LEN,
   completeTask,
   findUserByQuery,
+  findUsersByQuery,
   getOverlappingTasks,
   getTeamActivity,
   listUsers,
@@ -65,9 +67,7 @@ export function createTeamHubMcpServer(env: Env, user: UserRow): McpServer {
       });
 
       const [overlapping, unread] = await Promise.all([
-        project
-          ? getOverlappingTasks(env.DB, { excludeUserId: user.id, project })
-          : Promise.resolve([]),
+        getOverlappingTasks(env.DB, { excludeUserId: user.id, project: saved.project }),
         readInbox(env.DB, user.id, { unreadOnly: true, limit: 10, markRead: false }),
       ]);
 
@@ -212,7 +212,20 @@ export function createTeamHubMcpServer(env: Env, user: UserRow): McpServer {
       }),
     },
     async ({ to, topic, body, thread_id }) => {
-      const recipient = await findUserByQuery(env.DB, to);
+      const matches = await findUsersByQuery(env.DB, to);
+      if (matches.length > 1) {
+        const names = matches.map((u) => `@${u.handle} (${u.display_name})`).join(", ");
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: `"${to}" matches several teammates: ${names}. Nothing was sent. Call send_message again with one of these handles or full names.`,
+            },
+          ],
+        };
+      }
+      const recipient = matches[0];
       if (!recipient) {
         const all = await listUsers(env.DB);
         const known = all.map((u) => `@${u.handle}`).join(", ") || "none yet";
@@ -234,12 +247,16 @@ export function createTeamHubMcpServer(env: Env, user: UserRow): McpServer {
         body,
         threadId: thread_id ?? null,
       });
+      const cutNotice =
+        body.trim().length > MAX_BODY_LEN
+          ? ` The body was cut to ${MAX_BODY_LEN} characters; send the rest in another message.`
+          : "";
 
       return {
         content: [
           {
             type: "text",
-            text: `Message sent to ${recipient.display_name} (@${recipient.handle}) [id=${msg.id}]. It will surface on their next checkin or read_inbox call.`,
+            text: `Message sent to ${recipient.display_name} (@${recipient.handle}) [id=${msg.id}]. It will surface on their next checkin or read_inbox call.${cutNotice}`,
           },
         ],
       };

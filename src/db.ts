@@ -11,7 +11,7 @@ import type {
 const MAX_PROJECT_LEN = 100;
 const MAX_SUMMARY_LEN = 500;
 const MAX_TOPIC_LEN = 120;
-const MAX_BODY_LEN = 2000;
+export const MAX_BODY_LEN = 2000;
 
 export function normalizeHandle(raw: string): string {
   return raw
@@ -26,6 +26,47 @@ function clampText(value: string, maxLen: number): string {
   return trimmed.length > maxLen ? `${trimmed.slice(0, maxLen - 1)}…` : trimmed;
 }
 
+/** A Slack user can claim an account by handle only while no Slack user is linked to it. */
+async function findAccount(
+  db: D1Database,
+  slackUserId: string | null | undefined,
+  handle: string,
+): Promise<UserRow | null> {
+  if (!slackUserId) {
+    return db.prepare("SELECT * FROM users WHERE handle = ?").bind(handle).first<UserRow>();
+  }
+  return (
+    (await getUserBySlackId(db, slackUserId)) ??
+    (await db
+      .prepare("SELECT * FROM users WHERE handle = ? AND slack_user_id IS NULL")
+      .bind(handle)
+      .first<UserRow>())
+  );
+}
+
+async function pickFreeHandle(db: D1Database, wanted: string, ownId: string): Promise<string> {
+  const taken = new Set((await listUsers(db)).filter((u) => u.id !== ownId).map((u) => u.handle));
+  let handle = wanted;
+  for (let n = 2; taken.has(handle); n++) handle = `${wanted}-${n}`;
+  return handle;
+}
+
+/** Finds or creates the account of a Slack user without touching an existing token. */
+export async function ensureSlackUser(
+  db: D1Database,
+  params: { slackUserId: string; handle: string; displayName: string },
+): Promise<UserRow> {
+  const existing = await findAccount(db, params.slackUserId, normalizeHandle(params.handle));
+  if (!existing) return (await upsertUserWithNewToken(db, params)).user;
+  if (!existing.slack_user_id) {
+    await db
+      .prepare("UPDATE users SET slack_user_id = ?, updated_at = ? WHERE id = ?")
+      .bind(params.slackUserId, Date.now(), existing.id)
+      .run();
+  }
+  return { ...existing, slack_user_id: params.slackUserId };
+}
+
 export async function upsertUserWithNewToken(
   db: D1Database,
   params: {
@@ -36,24 +77,13 @@ export async function upsertUserWithNewToken(
   },
 ): Promise<{ user: UserRow; rawToken: string; created: boolean }> {
   const now = params.nowMs ?? Date.now();
-  const handle = normalizeHandle(params.handle) || "teammate";
+  const wantedHandle = normalizeHandle(params.handle) || "teammate";
+  const existing = await findAccount(db, params.slackUserId, wantedHandle);
+  const id = existing?.id ?? `usr_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
+  const handle = await pickFreeHandle(db, wantedHandle, id);
   const displayName = clampText(params.displayName || handle, 80);
   const rawToken = generateToken();
   const tokenHash = await sha256Hex(rawToken);
-
-  let existing: UserRow | null = null;
-  if (params.slackUserId) {
-    existing = await db
-      .prepare("SELECT * FROM users WHERE slack_user_id = ?")
-      .bind(params.slackUserId)
-      .first<UserRow>();
-  }
-  if (!existing) {
-    existing = await db
-      .prepare("SELECT * FROM users WHERE handle = ?")
-      .bind(handle)
-      .first<UserRow>();
-  }
 
   if (existing) {
     const slackId = params.slackUserId ?? existing.slack_user_id;
@@ -77,7 +107,6 @@ export async function upsertUserWithNewToken(
     return { user: updated, rawToken, created: false };
   }
 
-  const id = params.slackUserId || `usr_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
   await db
     .prepare(
       `INSERT INTO users (id, slack_user_id, handle, display_name, token_hash, created_at, updated_at)
@@ -126,67 +155,66 @@ export async function listUsers(db: D1Database): Promise<UserRow[]> {
 
 /**
  * Resolves a teammate query such as `<@U12345|theo>`, `<@U12345>`, `@theo`, `theo`, or `Theo Steiger`.
+ * Returns every teammate that matches equally well, so callers can tell when the query is ambiguous.
  */
-export async function findUserByQuery(db: D1Database, query: string): Promise<UserRow | null> {
+export async function findUsersByQuery(db: D1Database, query: string): Promise<UserRow[]> {
   const trimmed = query.trim();
-  if (!trimmed) return null;
 
   // Slack mention format: <@U01234567> or <@U01234567|theo>
   const mentionMatch = trimmed.match(/^<@([A-Z0-9]+)(?:\|([^>]+))?>$/i);
   if (mentionMatch) {
-    const slackId = mentionMatch[1].toUpperCase();
-    const bySlackId = await getUserBySlackId(db, slackId);
-    if (bySlackId) return bySlackId;
-    if (mentionMatch[2]) {
-      return findUserByQuery(db, mentionMatch[2]);
-    }
-    return null;
+    const bySlackId = await getUserBySlackId(db, mentionMatch[1].toUpperCase());
+    if (bySlackId) return [bySlackId];
+    return mentionMatch[2] ? findUsersByQuery(db, mentionMatch[2]) : [];
   }
 
+  const name = trimmed.replace(/^@/, "").toLowerCase();
+  if (!name) return [];
   const handle = normalizeHandle(trimmed);
-  if (handle) {
-    const exactHandle = await db
-      .prepare("SELECT * FROM users WHERE lower(handle) = ?")
-      .bind(handle)
-      .first<UserRow>();
-    if (exactHandle) return exactHandle;
-  }
 
-  const lower = trimmed.replace(/^@/, "").toLowerCase();
-  const exactDisplay = await db
-    .prepare("SELECT * FROM users WHERE lower(display_name) = ?")
-    .bind(lower)
-    .first<UserRow>();
-  if (exactDisplay) return exactDisplay;
-
-  const prefix = await db
-    .prepare(
-      `SELECT * FROM users
-       WHERE lower(handle) LIKE ? OR lower(display_name) LIKE ?
-       ORDER BY length(display_name) ASC
-       LIMIT 1`,
-    )
-    .bind(`${lower}%`, `${lower}%`)
-    .first<UserRow>();
-  return prefix;
+  const users = await listUsers(db);
+  const candidates = [
+    users.filter((u) => u.handle === handle),
+    users.filter((u) => u.display_name.toLowerCase() === name),
+    users
+      .filter((u) => u.handle.startsWith(name) || u.display_name.toLowerCase().startsWith(name))
+      .sort((a, b) => a.display_name.length - b.display_name.length),
+  ];
+  return candidates.find((matches) => matches.length > 0) ?? [];
 }
 
-export async function upsertTask(
+export async function findUserByQuery(db: D1Database, query: string): Promise<UserRow | null> {
+  return (await findUsersByQuery(db, query))[0] ?? null;
+}
+
+function normalizeThreadId(raw: string): string {
+  return clampText(raw || "default", 120);
+}
+
+interface TaskUpsert {
+  userId: string;
+  threadId: string;
+  project?: string;
+  summary: string;
+  status?: TaskStatus;
+  branch?: string | null;
+  prUrl?: string | null;
+  source?: TaskSource;
+  nowMs?: number;
+}
+
+export async function upsertTask(db: D1Database, params: TaskUpsert): Promise<TaskRow> {
+  const { row, statement } = prepareTaskUpsert(db, params);
+  await statement.run();
+  return row;
+}
+
+function prepareTaskUpsert(
   db: D1Database,
-  params: {
-    userId: string;
-    threadId: string;
-    project?: string;
-    summary: string;
-    status?: TaskStatus;
-    branch?: string | null;
-    prUrl?: string | null;
-    source?: TaskSource;
-    nowMs?: number;
-  },
-): Promise<TaskRow> {
+  params: TaskUpsert,
+): { row: TaskRow; statement: D1PreparedStatement } {
   const now = params.nowMs ?? Date.now();
-  const threadId = clampText(params.threadId || "default", 120);
+  const threadId = normalizeThreadId(params.threadId);
   const id = `${params.userId}:${threadId}`;
   const project = clampText(params.project ?? "", MAX_PROJECT_LEN);
   const summary = clampText(params.summary, MAX_SUMMARY_LEN);
@@ -195,7 +223,7 @@ export async function upsertTask(
   const prUrl = params.prUrl ? clampText(params.prUrl, 300) : null;
   const source: TaskSource = params.source ?? "mcp";
 
-  await db
+  const statement = db
     .prepare(
       `INSERT INTO tasks (id, user_id, thread_id, project, summary, status, branch, pr_url, source, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -208,10 +236,9 @@ export async function upsertTask(
          source = excluded.source,
          updated_at = excluded.updated_at`,
     )
-    .bind(id, params.userId, threadId, project, summary, status, branch, prUrl, source, now, now)
-    .run();
+    .bind(id, params.userId, threadId, project, summary, status, branch, prUrl, source, now, now);
 
-  return {
+  const row: TaskRow = {
     id,
     user_id: params.userId,
     thread_id: threadId,
@@ -224,6 +251,7 @@ export async function upsertTask(
     created_at: now,
     updated_at: now,
   };
+  return { row, statement };
 }
 
 export async function syncUserTasks(
@@ -244,11 +272,8 @@ export async function syncUserTasks(
   },
 ): Promise<TaskRow[]> {
   const now = params.nowMs ?? Date.now();
-  const synced: TaskRow[] = [];
-  const activeIds = new Set<string>();
-
-  for (const item of params.tasks) {
-    const row = await upsertTask(db, {
+  const upserts = params.tasks.map((item) =>
+    prepareTaskUpsert(db, {
       userId: params.userId,
       threadId: item.thread_id,
       project: item.project,
@@ -258,31 +283,25 @@ export async function syncUserTasks(
       prUrl: item.pr_url,
       source: params.source,
       nowMs: now,
-    });
-    synced.push(row);
-    activeIds.add(row.id);
-  }
+    }),
+  );
+  const rows = upserts.map((u) => u.row);
+  const statements = upserts.map((u) => u.statement);
 
   if (params.pruneMissing) {
-    const { results } = await db
-      .prepare(
-        `SELECT id FROM tasks
-         WHERE user_id = ? AND source = ? AND status IN ('active', 'blocked')`,
-      )
-      .bind(params.userId, params.source)
-      .all<{ id: string }>();
-
-    for (const row of results) {
-      if (!activeIds.has(row.id)) {
-        await db
-          .prepare("UPDATE tasks SET status = 'done', updated_at = ? WHERE id = ?")
-          .bind(now, row.id)
-          .run();
-      }
-    }
+    statements.push(
+      db
+        .prepare(
+          `UPDATE tasks SET status = 'done', updated_at = ?
+           WHERE user_id = ? AND source = ? AND status IN ('active', 'blocked')
+             AND id NOT IN (SELECT value FROM json_each(?))`,
+        )
+        .bind(now, params.userId, params.source, JSON.stringify(rows.map((r) => r.id))),
+    );
   }
 
-  return synced;
+  if (statements.length > 0) await db.batch(statements);
+  return rows;
 }
 
 export async function completeTask(
@@ -295,7 +314,7 @@ export async function completeTask(
   },
 ): Promise<boolean> {
   const now = params.nowMs ?? Date.now();
-  const id = `${params.userId}:${params.threadId.trim()}`;
+  const id = `${params.userId}:${normalizeThreadId(params.threadId)}`;
 
   const result = params.summary
     ? await db
@@ -349,8 +368,8 @@ export async function getTeamActivity(
     bindings.push(params.userId);
   }
   if (params.project) {
-    clauses.push("lower(t.project) LIKE ?");
-    bindings.push(`%${params.project.trim().toLowerCase()}%`);
+    clauses.push("instr(lower(t.project), lower(?)) > 0");
+    bindings.push(params.project.trim());
   }
   if (!params.includeDone) {
     clauses.push("t.status IN ('active', 'blocked')");
@@ -385,7 +404,7 @@ export async function getOverlappingTasks(
     nowMs?: number;
   },
 ): Promise<TaskWithUser[]> {
-  const project = params.project.trim().toLowerCase();
+  const project = params.project.trim();
   if (!project) return [];
 
   const now = params.nowMs ?? Date.now();
@@ -401,7 +420,7 @@ export async function getOverlappingTasks(
        FROM tasks t
        JOIN users u ON u.id = t.user_id
        WHERE t.user_id != ?
-         AND lower(t.project) = ?
+         AND lower(t.project) = lower(?)
          AND t.status IN ('active', 'blocked')
          AND t.updated_at >= ?
        ORDER BY t.updated_at DESC
