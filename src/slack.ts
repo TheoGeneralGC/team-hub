@@ -1,6 +1,7 @@
 import { verifySlackSignature } from "./auth.js";
 import {
   clearUserActiveTasks,
+  ensureSlackUser,
   findUserByQuery,
   getTeamActivity,
   getUserBySlackId,
@@ -341,7 +342,8 @@ export async function handleSlackCommand(request: Request, env: Env): Promise<Re
     return slackResponse("This Team Hub instance is locked to a different Slack workspace.");
   }
 
-  const callerSlackId = form.get("user_id") || "";
+  const callerSlackId = form.get("user_id");
+  if (!callerSlackId) return new Response("Missing user_id", { status: 400 });
   const callerUserName = form.get("user_name") || "teammate";
   const text = form.get("text") || "";
   const cmd = parseNowCommand(text);
@@ -351,12 +353,10 @@ export async function handleSlackCommand(request: Request, env: Env): Promise<Re
   }
 
   if (cmd.kind === "setup") {
-    const slackProfile = callerSlackId
-      ? await fetchSlackUserInfo(env.SLACK_BOT_TOKEN, callerSlackId)
-      : null;
+    const slackProfile = await fetchSlackUserInfo(env.SLACK_BOT_TOKEN, callerSlackId);
 
     const { user, rawToken } = await upsertUserWithNewToken(env.DB, {
-      slackUserId: callerSlackId || null,
+      slackUserId: callerSlackId,
       handle: slackProfile?.handle || callerUserName,
       displayName: slackProfile?.displayName || callerUserName,
     });
@@ -372,17 +372,14 @@ export async function handleSlackCommand(request: Request, env: Env): Promise<Re
   }
 
   if (cmd.kind === "set") {
-    let user = callerSlackId ? await getUserBySlackId(env.DB, callerSlackId) : null;
+    let user = await getUserBySlackId(env.DB, callerSlackId);
     if (!user) {
-      const slackProfile = callerSlackId
-        ? await fetchSlackUserInfo(env.SLACK_BOT_TOKEN, callerSlackId)
-        : null;
-      const provisioned = await upsertUserWithNewToken(env.DB, {
-        slackUserId: callerSlackId || null,
+      const slackProfile = await fetchSlackUserInfo(env.SLACK_BOT_TOKEN, callerSlackId);
+      user = await ensureSlackUser(env.DB, {
+        slackUserId: callerSlackId,
         handle: slackProfile?.handle || callerUserName,
         displayName: slackProfile?.displayName || callerUserName,
       });
-      user = provisioned.user;
     }
 
     await upsertTask(env.DB, {
@@ -399,7 +396,7 @@ export async function handleSlackCommand(request: Request, env: Env): Promise<Re
   }
 
   if (cmd.kind === "clear") {
-    const user = callerSlackId ? await getUserBySlackId(env.DB, callerSlackId) : null;
+    const user = await getUserBySlackId(env.DB, callerSlackId);
     if (!user) {
       return slackResponse("You don't have any active tasks right now.");
     }

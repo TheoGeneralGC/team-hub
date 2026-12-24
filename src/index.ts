@@ -1,4 +1,5 @@
 import { Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import { extractBearerToken, timingSafeEqual } from "./auth.js";
 import {
@@ -14,6 +15,8 @@ import { handleSlackCommand, handleSlackEvents } from "./slack.js";
 import type { Env } from "./types.js";
 
 const app = new Hono<{ Bindings: Env }>();
+
+app.use(bodyLimit({ maxSize: 1024 * 1024 }));
 
 app.get("/", (c) => {
   return c.json({
