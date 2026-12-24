@@ -19,15 +19,41 @@ function statusBadge(status: TaskWithUser["status"]): string {
   return "";
 }
 
+/** Turns text that Slack sent us, with its `<@U1|theo>` references and entities, into plain text. */
+export function slackToPlainText(text: string): string {
+  return text
+    .replace(/<([@#!]?)([^|>]+)(?:\|([^>]*))?>/g, (_, kind: string, target: string, label?: string) => {
+      if (!kind) return target;
+      return `${kind === "#" ? "#" : "@"}${(label || target).replace(/^@/, "")}`;
+    })
+    .replaceAll("&lt;", "<")
+    .replaceAll("&gt;", ">")
+    .replaceAll("&amp;", "&");
+}
+
+export function escapeForSlack(text: string): string {
+  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+
+/** Quoted messages and model output keep their Slack markup, so a ping in them would fire again. */
+export function withoutGroupPings(text: string): string {
+  return text.replace(/<!(channel|here|everyone|subteam)[^>]*>/g, "@$1");
+}
+
+function formatPrLink(prUrl: string): string {
+  const escaped = escapeForSlack(prUrl);
+  return /^https?:\/\//i.test(prUrl) ? `<${escaped}|PR>` : escaped;
+}
+
 function formatTaskLine(task: TaskWithUser, nowMs: number): string {
-  const projectPrefix = task.project ? `*[${task.project}]* ` : "";
+  const projectPrefix = task.project ? `*[${escapeForSlack(task.project)}]* ` : "";
   const badge = statusBadge(task.status);
   const badgePart = badge ? ` (${badge})` : "";
   const metaParts: string[] = [];
-  if (task.branch) metaParts.push(`\`${task.branch}\``);
-  if (task.pr_url) metaParts.push(`<${task.pr_url}|PR>`);
+  if (task.branch) metaParts.push(`\`${escapeForSlack(task.branch)}\``);
+  if (task.pr_url) metaParts.push(formatPrLink(task.pr_url));
   metaParts.push(formatRelativeTime(task.updated_at, nowMs));
-  return `• ${projectPrefix}${task.summary}${badgePart} _(${metaParts.join(" · ")})_`;
+  return `• ${projectPrefix}${escapeForSlack(task.summary)}${badgePart} _(${metaParts.join(" · ")})_`;
 }
 
 export interface SlackFallbackContext {
